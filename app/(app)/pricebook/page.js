@@ -139,7 +139,7 @@ export default function PricebookPage() {
             </select>
           </div>
 
-          <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
             <SearchPanel storeId={storeId} stores={stores} pending={pending} onStage={stageEdit} />
             <ReviewPanel
               pendingList={pendingList}
@@ -1055,7 +1055,7 @@ function AddItemPanel({ stores }) {
   };
 
   return (
-    <div className="grid gap-5 lg:grid-cols-[1fr_360px]">
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_360px]">
       {/* Item details */}
       <div className="rounded-xl border border-sw-border bg-sw-card p-4">
         <input ref={photoInputRef} type="file" accept="image/*" multiple className="hidden" onChange={e => handlePhotos(e.target.files)} />
@@ -1205,7 +1205,7 @@ function AddItemPanel({ stores }) {
       {/* Stores + per-store price */}
       <div className="rounded-xl border border-sw-border bg-sw-card p-4 h-fit lg:sticky lg:top-4">
         <h3 className="text-sw-text text-[15px] font-semibold mb-1">Add to stores</h3>
-        <p className="text-sw-sub text-[12px] mb-3">Tick stores and set each price. Qty is how many you have on the shelf; sales then come off it in NRS. For a store that already has the item, Qty is added to its stock.</p>
+        <p className="text-sw-sub text-[12px] mb-3">Tick stores and set each price. Qty is how many are on the shelf; NRS takes each sale off it. For a store that already has the item, enter the new stock in Add.</p>
 
         {carried.length > 0 && (
           <div className="mb-3 rounded-lg border border-sw-border bg-sw-bg px-3 py-2 text-[12px]">
@@ -1250,56 +1250,49 @@ function AddItemPanel({ stores }) {
             <Button variant="secondary" onClick={applyBulkCount} disabled={!bulkCount.trim()}>Set all</Button>
           </div>
         )}
-        {!batch && (
-          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-sw-dim mb-1">
-            <span className="flex-1">Store</span><span style={{ width: '5.75rem' }} className="text-right">Price</span><span style={{ width: '3.75rem' }} className="text-center">Qty</span>
-          </div>
-        )}
-
-        <ul className="space-y-2 mb-4">
+        {/* Two lines per store so it fits a phone: the store on top, its
+            price and quantity side by side underneath. */}
+        <ul className="divide-y divide-sw-border border-y border-sw-border mb-4">
           {stores.map(s => {
             const st = storeStatus[s.id];
-            if (st?.status === 'has') {
-              const changed = changes.some(c => c.store_id === s.id);
-              return (
-                <li key={s.id} className="flex items-center gap-2">
-                  <span className="w-4 shrink-0 text-center text-green-500" title="Already in this store">✓</span>
-                  <span className="flex-1 min-w-0 truncate text-[13px] text-sw-text" title={s.name}>
-                    {s.name || s.id}
-                    <span className={`block text-[12px] ${changed ? 'text-amber-500' : 'text-green-500'}`}>
-                      {changed
-                        ? `In system · was ${Number.isFinite(st.cents) ? fmtCents(st.cents) : '—'}, will update`
-                        : 'In system'}
-                    </span>
-                  </span>
-                  <span className="text-[var(--text-muted)] text-[13px]">$</span>
-                  <input value={prices[s.id] ?? ''} onChange={e => setPrice(s.id, e.target.value)} inputMode="decimal" placeholder="0.00"
-                    style={{ width: '5rem' }} className={`w-20 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${changed ? 'border-amber-500' : 'border-sw-border'}`} />
-                  {!batch && (
-                    <input value={counts[s.id] ?? ''} onChange={e => setCount(s.id, e.target.value)} inputMode="numeric" placeholder="+ add"
-                      aria-label={`Stock to add at ${s.name}`} title="New stock received — added to what NRS already has"
-                      style={{ width: '3.75rem' }} className="w-14 rounded-md border border-sw-border bg-sw-bg px-2 py-1 text-[13px] text-sw-text" />
-                  )}
-                </li>
-              );
-            }
-            const checked = sel.has(s.id);
+            const has = st?.status === 'has';
+            const changed = has && changes.some(c => c.store_id === s.id);
+            const checked = has || sel.has(s.id);
+            const off = !checked ? 'opacity-50' : '';
             return (
-              <li key={s.id} className="flex items-center gap-2">
-                <input type="checkbox" className="w-4 h-4 shrink-0 accent-amber-500" checked={checked} onChange={() => toggleSel(s.id)} />
-                <span className="flex-1 min-w-0 truncate text-[13px] text-sw-text" title={s.name}>{s.name || s.id}</span>
-                <span className="text-[var(--text-muted)] text-[13px]">$</span>
-                <input value={prices[s.id] ?? ''} onChange={e => setPrice(s.id, e.target.value)} inputMode="decimal" placeholder="0.00"
-                  disabled={!checked}
-                  style={{ width: '5rem' }} className={`w-20 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${checked ? 'border-sw-border' : 'border-sw-border/40 opacity-50'}`} />
-                {!batch && (
-                  <input value={counts[s.id] ?? ''} onChange={e => setCount(s.id, e.target.value)} inputMode="numeric" placeholder="qty"
-                    disabled={!checked} aria-label={`Count on hand at ${s.name}`} title="How many are on the shelf — NRS takes sales off this"
-                    style={{ width: '3.75rem' }} className={`w-14 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${checked ? 'border-sw-border' : 'border-sw-border/40 opacity-50'}`} />
-                )}
-                {st?.status === 'unknown' && (
-                  <span className="text-[12px] text-amber-500" title="This store could not be checked. It may already have the item.">couldn’t check</span>
-                )}
+              <li key={s.id} className="py-2.5 flex flex-col gap-1.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  {has
+                    ? <span className="w-4 shrink-0 text-center text-green-500" title="Already in this store">✓</span>
+                    : <input type="checkbox" className="w-4 h-4 shrink-0 accent-amber-500" checked={checked} onChange={() => toggleSel(s.id)} aria-label={`Add to ${s.name}`} />}
+                  <span className="flex-1 min-w-0 truncate text-[14px] text-sw-text" title={s.name}>{s.name || s.id}</span>
+                  {has && (
+                    <span className={`shrink-0 text-[12px] ${changed ? 'text-amber-500' : 'text-green-600'}`}>
+                      {changed ? `was ${Number.isFinite(st.cents) ? fmtCents(st.cents) : '—'}, will update` : 'In system'}
+                    </span>
+                  )}
+                  {st?.status === 'unknown' && (
+                    <span className="shrink-0 text-[12px] text-amber-500" title="This store could not be checked. It may already have the item.">couldn’t check</span>
+                  )}
+                </div>
+                <div className={`flex items-center gap-2 pl-6 ${off}`}>
+                  <label className="flex-1 min-w-0 flex items-center gap-1.5">
+                    <span className="text-[var(--text-muted)] text-[13px] shrink-0">$</span>
+                    <input value={prices[s.id] ?? ''} onChange={e => setPrice(s.id, e.target.value)} inputMode="decimal" placeholder="Price"
+                      disabled={!checked} aria-label={`Price at ${s.name}`}
+                      className={`min-w-0 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${changed ? 'border-amber-500' : 'border-sw-border'}`} />
+                  </label>
+                  {!batch && (
+                    <label className="flex-1 min-w-0 flex items-center gap-1.5">
+                      <span className="text-[var(--text-muted)] text-[13px] shrink-0">{has ? 'Add' : 'Qty'}</span>
+                      <input value={counts[s.id] ?? ''} onChange={e => setCount(s.id, e.target.value)} inputMode="numeric"
+                        placeholder={has ? 'new stock' : 'on shelf'} disabled={!checked}
+                        aria-label={has ? `Stock to add at ${s.name}` : `Count on hand at ${s.name}`}
+                        title={has ? 'New stock received — added to what NRS already has' : 'How many are on the shelf — NRS takes sales off this'}
+                        className="min-w-0 rounded-md border border-sw-border bg-sw-bg px-2 py-1 text-[13px] text-sw-text" />
+                    </label>
+                  )}
+                </div>
               </li>
             );
           })}
