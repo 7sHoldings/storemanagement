@@ -652,7 +652,12 @@ function AddItemPanel({ stores }) {
   // the `stores` prop at render time (no snapshot) so they always show.
   const [sel, setSel] = useState(() => new Set(stores.map(s => s.id)));
   const [prices, setPrices] = useState({}); // id -> string
+  // How many are on the shelf per store (optional). For a new item it sets
+  // the store's on-hand in NRS; for a store that already has it, it is added
+  // to what is there. NRS then takes every sale off the count.
+  const [counts, setCounts] = useState({}); // id -> string
   const [bulkPrice, setBulkPrice] = useState('');
+  const [bulkCount, setBulkCount] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState(null);
   const [lookup, setLookup] = useState(null); // { status:'searching'|'found'|'notfound', msg }
@@ -831,9 +836,9 @@ function AddItemPanel({ stores }) {
     // Several photos: build (or extend) the list. An item already typed in
     // the single form joins the list as its first row.
     const seed = !batch && upc.trim()
-      ? [{ key: ++rowSeq.current, preview: '', fileName: 'Typed', read: 'read', upc: upc.trim(), name, size, lookup: lookup?.status === 'found' ? 'found' : 'idle', storeStatus: { ...storeStatus }, error: '' }]
+      ? [{ key: ++rowSeq.current, preview: '', fileName: 'Typed', read: 'read', upc: upc.trim(), name, size, qty: '', lookup: lookup?.status === 'found' ? 'found' : 'idle', storeStatus: { ...storeStatus }, error: '' }]
       : [];
-    const added = files.map(f => ({ key: ++rowSeq.current, preview: URL.createObjectURL(f), fileName: f.name, read: 'reading', upc: '', name: '', size: '', lookup: 'idle', storeStatus: {}, error: '' }));
+    const added = files.map(f => ({ key: ++rowSeq.current, preview: URL.createObjectURL(f), fileName: f.name, read: 'reading', upc: '', name: '', size: '', qty: '', lookup: 'idle', storeStatus: {}, error: '' }));
     setBatch(b => [...(b || seed), ...added]);
     if (!batch && upc.trim()) { setUpc(''); setName(''); setSize(''); lookedUp.current = ''; setLookup(null); setStoreStatus({}); }
 
@@ -865,6 +870,16 @@ function AddItemPanel({ stores }) {
 
   const toggleSel = (id) => storeStatus[id]?.status !== 'has' && setSel(s => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const setPrice = (id, v) => setPrices(p => ({ ...p, [id]: v }));
+  const setCount = (id, v) => setCounts(c => ({ ...c, [id]: v.replace(/[^0-9]/g, '') }));
+  const applyBulkCount = () => {
+    const v = bulkCount.replace(/[^0-9]/g, '');
+    if (!v) return;
+    setCounts(c => {
+      const n = { ...c };
+      for (const st of stores) if (sel.has(st.id) || storeStatus[st.id]?.status === 'has') n[st.id] = v;
+      return n;
+    });
+  };
   // Every ticked store plus every store that already carries the item, so
   // one price can be lined up across all stores in one step.
   const applyPriceToAll = (v) => setPrices(p => {
@@ -904,13 +919,17 @@ function AddItemPanel({ stores }) {
     return n;
   });
   const validPrice = (v) => String(v ?? '').trim() !== '' && Number(v) >= 0;
+  const countOf = (id) => (String(counts[id] ?? '').trim() === '' ? null : Number(counts[id]));
+  // Stores that already carry the item and get stock added to them.
+  const stockAdds = carried.filter(st => countOf(st.id) > 0);
   const canSubmit = lookup?.status !== 'searching' && upc.trim()
-    && (selectedStores.length > 0 || changes.length > 0)
+    && (selectedStores.length > 0 || changes.length > 0 || stockAdds.length > 0)
     && (selectedStores.length === 0 || (name.trim() && deptRow && deptMissingIn.length === 0 && selectedStores.every(s => validPrice(prices[s.id]))))
     && carried.every(s => validPrice(prices[s.id]));
   const submitLabel = [
     selectedStores.length ? `Add to ${selectedStores.length} store${selectedStores.length === 1 ? '' : 's'}` : '',
     changes.length ? `${selectedStores.length ? 'update' : 'Update'} ${changes.length} price${changes.length === 1 ? '' : 's'}` : '',
+    stockAdds.length ? `${selectedStores.length || changes.length ? 'add' : 'Add'} stock in ${stockAdds.length} store${stockAdds.length === 1 ? '' : 's'}` : '',
   ].filter(Boolean).join(' · ') || 'Add to stores';
 
   // ── Batch: who gets each item, and whether the list can be added ──
@@ -941,13 +960,15 @@ function AddItemPanel({ stores }) {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             item: { upc: r.upc.trim(), name: r.name.trim(), size: r.size.trim(), dept: deptRow.dept, deptLabel: deptRow.label, costCents: cost ? Math.round(parseFloat(cost) * 100) : 0 },
-            targets: targets.map(s => ({ store_id: s.id, cents: Math.round(parseFloat(prices[s.id]) * 100) })),
+            targets: targets.map(s => ({ store_id: s.id, cents: Math.round(parseFloat(prices[s.id]) * 100), ...(String(r.qty || '').trim() !== '' ? { count: Number(r.qty) } : {}) })),
           }),
         });
         const json = await res.json();
         if (!res.ok) throw new Error(json.error || 'Create failed');
         const bad = (json.results || []).filter(x => !x.ok);
         if (json.created) { summary.items++; summary.stores += json.created; }
+        summary.counts = (summary.counts || 0) + (json.countsSet || 0);
+        (json.results || []).filter(x => x.countError).forEach(x => summary.errors.push(`${r.name.trim()} — ${x.store}: added, but count not saved (${x.countError})`));
         if (bad.length) {
           summary.failed += bad.length; failedKeys.add(r.key);
           bad.forEach(x => summary.errors.push(`${r.name.trim()} — ${x.store}: ${x.error}`));
@@ -976,7 +997,7 @@ function AddItemPanel({ stores }) {
     const out = { name: name.trim() || upc.trim(), created: 0, updated: 0, failed: 0, errors: [] };
     try {
       if (selectedStores.length) {
-        const targets = selectedStores.map(s => ({ store_id: s.id, cents: Math.round(parseFloat(prices[s.id]) * 100) }));
+        const targets = selectedStores.map(s => ({ store_id: s.id, cents: Math.round(parseFloat(prices[s.id]) * 100), ...(countOf(s.id) != null ? { count: countOf(s.id) } : {}) }));
         const res = await fetch('/api/pricebook/create', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -989,7 +1010,9 @@ function AddItemPanel({ stores }) {
         if (!res.ok) throw new Error(json.error || 'Create failed');
         out.created = json.created || 0;
         out.failed += json.failed || 0;
+        out.counts = json.countsSet || 0;
         (json.results || []).filter(r => !r.ok).forEach(r => out.errors.push(`${r.store}: ${r.error}`));
+        (json.results || []).filter(r => r.countError).forEach(r => { out.failed++; out.errors.push(`${r.store}: item added, but the count wasn’t saved (${r.countError})`); });
       }
       if (changes.length) {
         const res = await fetch('/api/pricebook/bulk-update', {
@@ -1003,10 +1026,24 @@ function AddItemPanel({ stores }) {
         out.failed += json.failed || 0;
         (json.results || []).filter(r => !r.ok).forEach(r => out.errors.push(`${r.store_name}: ${r.error}`));
       }
+      for (const st of stockAdds) {
+        try {
+          const res = await fetch('/api/inventory/count', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ store_id: st.id, upc: upc.trim(), name: name.trim(), cnt: countOf(st.id), mode: 'add' }),
+          });
+          const json = await res.json();
+          if (!res.ok) throw new Error(json.error || 'Count not saved');
+          out.stock = [...(out.stock || []), `${st.name?.split(' - ').pop()}: ${json.before} → ${json.cnt}`];
+        } catch (e) {
+          out.failed++; out.errors.push(`${st.name}: stock not added (${e.message})`);
+        }
+      }
       setResult(out);
       if (out.failed === 0) {
         // Clear item fields for the next add; keep dept + store selection + prices.
-        setUpc(''); setName(''); setSize(''); setCost('');
+        setUpc(''); setName(''); setSize(''); setCost(''); setCounts({});
         lookedUp.current = ''; setLookup(null); resetStoreStatus();
         upcRef.current?.focus();
       }
@@ -1042,8 +1079,8 @@ function AddItemPanel({ stores }) {
                     <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-md bg-[#F4F4F5] overflow-hidden shrink-0 flex items-center justify-center text-[11px] text-sw-dim">
                       {r.preview ? <img src={r.preview} alt={`Photo ${i + 1}`} className="w-full h-full object-cover" /> : 'Typed'}
                     </div>
-                    <div className="flex-1 min-w-0 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.6fr)]">
-                      <label className="flex flex-col gap-1 min-w-0">
+                    <div className="flex-1 min-w-0 grid gap-2 grid-cols-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)_minmax(0,0.6fr)_minmax(0,0.6fr)]">
+                      <label className="flex flex-col gap-1 min-w-0 col-span-2 sm:col-span-1">
                         <span className="text-[12px] text-sw-dim">UPC</span>
                         <input value={r.upc} inputMode="numeric"
                           onChange={e => updateRow(r.key, { upc: e.target.value, storeStatus: {}, lookup: 'idle', error: '' })}
@@ -1051,7 +1088,7 @@ function AddItemPanel({ stores }) {
                           placeholder={r.read === 'reading' ? 'Reading photo…' : 'Type the number'}
                           className="w-full rounded-lg border border-sw-border bg-sw-bg px-2.5 py-1.5 text-[14px] text-sw-text" />
                       </label>
-                      <label className="flex flex-col gap-1 min-w-0">
+                      <label className="flex flex-col gap-1 min-w-0 col-span-2 sm:col-span-1">
                         <span className="text-[12px] text-sw-dim">Item name</span>
                         <input value={r.name} onChange={e => updateRow(r.key, { name: e.target.value })} placeholder="e.g. Geek Bar Pulse Blue Razz"
                           className="w-full rounded-lg border border-sw-border bg-sw-bg px-2.5 py-1.5 text-[14px] text-sw-text" />
@@ -1061,7 +1098,12 @@ function AddItemPanel({ stores }) {
                         <input value={r.size} onChange={e => updateRow(r.key, { size: e.target.value })} placeholder="1 ct"
                           className="w-full rounded-lg border border-sw-border bg-sw-bg px-2.5 py-1.5 text-[14px] text-sw-text" />
                       </label>
-                      <div className="sm:col-span-3 text-[12px] flex items-center gap-1.5">
+                      <label className="flex flex-col gap-1 min-w-0">
+                        <span className="text-[12px] text-sw-dim">Qty each store</span>
+                        <input value={r.qty || ''} onChange={e => updateRow(r.key, { qty: e.target.value.replace(/[^0-9]/g, '') })} inputMode="numeric" placeholder="optional"
+                          className="w-full rounded-lg border border-sw-border bg-sw-bg px-2.5 py-1.5 text-[14px] text-sw-text" />
+                      </label>
+                      <div className="col-span-2 sm:col-span-4 text-[12px] flex items-center gap-1.5 flex-wrap">
                         {r.read === 'reading' && <><Loader2 size={13} className="animate-spin text-sw-dim" aria-hidden="true" /><span className="text-sw-dim">Reading barcode…</span></>}
                         {r.read === 'unread' && !r.upc.trim() && <span className="text-amber-600">Couldn’t read a barcode in this photo — type the number.</span>}
                         {r.lookup === 'searching' && <><Loader2 size={13} className="animate-spin text-sw-dim" aria-hidden="true" /><span className="text-sw-dim">Looking up…</span></>}
@@ -1163,7 +1205,7 @@ function AddItemPanel({ stores }) {
       {/* Stores + per-store price */}
       <div className="rounded-xl border border-sw-border bg-sw-card p-4 h-fit lg:sticky lg:top-4">
         <h3 className="text-sw-text text-[15px] font-semibold mb-1">Add to stores</h3>
-        <p className="text-sw-sub text-[12px] mb-3">Tick stores and set each price. Use “set all” when the price is the same.</p>
+        <p className="text-sw-sub text-[12px] mb-3">Tick stores and set each price. Qty is how many you have on the shelf; sales then come off it in NRS. For a store that already has the item, Qty is added to its stock.</p>
 
         {carried.length > 0 && (
           <div className="mb-3 rounded-lg border border-sw-border bg-sw-bg px-3 py-2 text-[12px]">
@@ -1199,6 +1241,20 @@ function AddItemPanel({ stores }) {
             style={{ width: '6rem' }} className="w-24 rounded-md border border-sw-border bg-sw-bg px-2 py-1 text-[13px] text-sw-text" />
           <Button variant="secondary" onClick={applyBulkPrice} disabled={!bulkPrice.trim()}>Set all</Button>
         </div>
+        {!batch && (
+          <div className="flex items-center gap-2 mb-3">
+            <span className="text-[var(--text-muted)] text-[13px]">Qty</span>
+            <input value={bulkCount} onChange={e => setBulkCount(e.target.value.replace(/[^0-9]/g, ''))} inputMode="numeric" placeholder="same qty"
+              onKeyDown={e => { if (e.key === 'Enter') applyBulkCount(); }}
+              style={{ width: '6rem' }} className="w-24 rounded-md border border-sw-border bg-sw-bg px-2 py-1 text-[13px] text-sw-text" />
+            <Button variant="secondary" onClick={applyBulkCount} disabled={!bulkCount.trim()}>Set all</Button>
+          </div>
+        )}
+        {!batch && (
+          <div className="flex items-center gap-2 text-[11px] uppercase tracking-wide text-sw-dim mb-1">
+            <span className="flex-1">Store</span><span style={{ width: '5.75rem' }} className="text-right">Price</span><span style={{ width: '3.75rem' }} className="text-center">Qty</span>
+          </div>
+        )}
 
         <ul className="space-y-2 mb-4">
           {stores.map(s => {
@@ -1219,6 +1275,11 @@ function AddItemPanel({ stores }) {
                   <span className="text-[var(--text-muted)] text-[13px]">$</span>
                   <input value={prices[s.id] ?? ''} onChange={e => setPrice(s.id, e.target.value)} inputMode="decimal" placeholder="0.00"
                     style={{ width: '5rem' }} className={`w-20 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${changed ? 'border-amber-500' : 'border-sw-border'}`} />
+                  {!batch && (
+                    <input value={counts[s.id] ?? ''} onChange={e => setCount(s.id, e.target.value)} inputMode="numeric" placeholder="+ add"
+                      aria-label={`Stock to add at ${s.name}`} title="New stock received — added to what NRS already has"
+                      style={{ width: '3.75rem' }} className="w-14 rounded-md border border-sw-border bg-sw-bg px-2 py-1 text-[13px] text-sw-text" />
+                  )}
                 </li>
               );
             }
@@ -1231,6 +1292,11 @@ function AddItemPanel({ stores }) {
                 <input value={prices[s.id] ?? ''} onChange={e => setPrice(s.id, e.target.value)} inputMode="decimal" placeholder="0.00"
                   disabled={!checked}
                   style={{ width: '5rem' }} className={`w-20 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${checked ? 'border-sw-border' : 'border-sw-border/40 opacity-50'}`} />
+                {!batch && (
+                  <input value={counts[s.id] ?? ''} onChange={e => setCount(s.id, e.target.value)} inputMode="numeric" placeholder="qty"
+                    disabled={!checked} aria-label={`Count on hand at ${s.name}`} title="How many are on the shelf — NRS takes sales off this"
+                    style={{ width: '3.75rem' }} className={`w-14 rounded-md border bg-sw-bg px-2 py-1 text-[13px] text-sw-text ${checked ? 'border-sw-border' : 'border-sw-border/40 opacity-50'}`} />
+                )}
                 {st?.status === 'unknown' && (
                   <span className="text-[12px] text-amber-500" title="This store could not be checked. It may already have the item.">couldn’t check</span>
                 )}
@@ -1275,6 +1341,7 @@ function AddItemPanel({ stores }) {
             <Alert type={result.batch.failed ? 'warning' : 'success'}>
               {[
                 result.batch.items ? `Added ${result.batch.items} item${result.batch.items === 1 ? '' : 's'} (${result.batch.stores} store listing${result.batch.stores === 1 ? '' : 's'})` : 'Nothing was added',
+                result.batch.counts ? `count set for ${result.batch.counts}` : '',
                 result.batch.skipped ? `${result.batch.skipped} already in every ticked store` : '',
                 result.batch.failed ? `${result.batch.failed} failed — still in the list to retry` : '',
               ].filter(Boolean).join(', ')}.
@@ -1289,11 +1356,13 @@ function AddItemPanel({ stores }) {
         {result && !result.batch && (
           <div className="mt-4">
             {result.error && <Alert type="error">{result.error}</Alert>}
-            {(result.created > 0 || result.updated > 0 || result.failed > 0) && (
+            {(result.created > 0 || result.updated > 0 || result.failed > 0 || result.stock?.length > 0) && (
               <Alert type={result.failed ? 'warning' : 'success'}>
                 {[
                   result.created ? `Added “${result.name}” to ${result.created} store${result.created === 1 ? '' : 's'}` : '',
                   result.updated ? `updated the price in ${result.updated} store${result.updated === 1 ? '' : 's'}` : '',
+                  result.counts ? `set the count in ${result.counts} store${result.counts === 1 ? '' : 's'}` : '',
+                  result.stock?.length ? `added stock (${result.stock.join(', ')})` : '',
                   result.failed ? `${result.failed} failed` : '',
                 ].filter(Boolean).join(', ')}.
                 {result.errors?.length > 0 && (
