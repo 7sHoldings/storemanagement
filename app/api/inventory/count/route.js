@@ -1,13 +1,14 @@
 import { NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
-import { setInventoryCount } from '@/lib/nrs-pricebook';
+import { setInventoryCount, addInventoryCount } from '@/lib/nrs-pricebook';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 // POST /api/inventory/count
-// Body: { store_id, upc, name, cnt, case_pack? }
+// Body: { store_id, upc, name, cnt, case_pack?, mode? }
 // Pushes a physical-count correction to NRS (sets on-hand + enables tracking).
+// mode 'add': `cnt` is new stock received and is added to the current on-hand.
 // Optionally saves the box/case pack size for Auto Reorder. Owner (any store)
 // or the store's assigned employee.
 export async function POST(req) {
@@ -18,11 +19,11 @@ export async function POST(req) {
     const { data: profile } = await supabase
       .from('profiles').select('role, store_id').eq('id', user.id).maybeSingle();
 
-    const { store_id, upc, name, cnt, case_pack } = await req.json();
+    const { store_id, upc, name, cnt, case_pack, mode } = await req.json();
     const cleanUpc = String(upc || '').trim();
     if (!store_id || !cleanUpc) return NextResponse.json({ error: 'store_id and upc required' }, { status: 400 });
     const count = Math.round(Number(cnt));
-    if (!Number.isInteger(count) || count < 0) return NextResponse.json({ error: 'Enter a valid quantity' }, { status: 400 });
+    if (!Number.isInteger(count) || count < 0 || (mode === 'add' && count === 0)) return NextResponse.json({ error: 'Enter a valid quantity' }, { status: 400 });
 
     const isOwner = profile?.role === 'owner';
     if (!isOwner && profile?.store_id !== store_id) {
@@ -33,7 +34,9 @@ export async function POST(req) {
     const { data: store } = await admin.from('stores').select('id, name, nrs_store_id').eq('id', store_id).single();
     if (!store?.nrs_store_id) return NextResponse.json({ error: 'Store has no NRS ID configured' }, { status: 400 });
 
-    const result = await setInventoryCount(store.nrs_store_id, { upc: cleanUpc, name: name || '', cnt: count });
+    const result = mode === 'add'
+      ? await addInventoryCount(store.nrs_store_id, { upc: cleanUpc, name: name || '', add: count })
+      : await setInventoryCount(store.nrs_store_id, { upc: cleanUpc, name: name || '', cnt: count });
 
     // Optional: remember the case pack for Auto Reorder (graceful if unmigrated).
     let savedPack = null;

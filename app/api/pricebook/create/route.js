@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
-import { createPricebookItem, listDepartments } from '@/lib/nrs-pricebook';
+import { createPricebookItem, listDepartments, setInventoryCount } from '@/lib/nrs-pricebook';
 import { mapWithConcurrency, STORE_CONCURRENCY } from '@/lib/pricebook-stores';
 import { mergeDepartments, findMergedDepartment } from '@/lib/pricebook-departments';
 
@@ -8,8 +8,10 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 // POST /api/pricebook/create
-// Body: { item: { upc, name, size, dept, deptLabel?, costCents }, targets: [{ store_id, cents }] }
+// Body: { item: { upc, name, size, dept, deptLabel?, costCents }, targets: [{ store_id, cents, count? }] }
 // Creates the same item across the selected stores, each with its own price.
+// With `count`, the store's on-hand is set too: NRS then tracks the item and
+// takes each sale off it.
 // Owner-only. Per-store result list returned.
 //
 // A department can carry a different code in each store, so `dept` is
@@ -51,7 +53,12 @@ export async function POST(req) {
       if (!Number.isInteger(cents) || cents < 0) {
         return NextResponse.json({ error: 'Each selected store needs a valid price' }, { status: 400 });
       }
-      clean.push({ store_id: t.store_id, cents });
+      const hasCount = t?.count != null && String(t.count).trim() !== '';
+      const count = hasCount ? Number(t.count) : null;
+      if (hasCount && (!Number.isInteger(count) || count < 0)) {
+        return NextResponse.json({ error: 'Each count must be a whole number (0 or more)' }, { status: 400 });
+      }
+      clean.push({ store_id: t.store_id, cents, count });
     }
 
     const admin = createAdminClient();
@@ -74,7 +81,7 @@ export async function POST(req) {
 
     const userLabel = profile.name ? `${profile.name} (StoreWise)` : '7S StoreWise';
     const results = [];
-    for (const { store_id, cents } of clean) {
+    for (const { store_id, cents, count } of clean) {
       const store = byId.get(store_id);
       const storeName = store?.name || store_id;
       if (!store?.nrs_store_id) {
@@ -89,7 +96,18 @@ export async function POST(req) {
       }
       try {
         const r = await createPricebookItem(store.nrs_store_id, { upc, name, size, dept: storeDept, cents, costCents }, { user: userLabel });
-        results.push({ store_id, store: storeName, ok: true, ...r });
+        const row = { store_id, store: storeName, ok: true, ...r };
+        if (count != null) {
+          // The item exists now; a failed count is reported but doesn't undo it.
+          try {
+            await setInventoryCount(store.nrs_store_id, { upc, name, cnt: count });
+            row.count = count;
+          } catch (e) {
+            console.error(`[pricebook/create] ${storeName} count failed:`, e.message);
+            row.countError = e.message || 'Count not saved';
+          }
+        }
+        results.push(row);
       } catch (e) {
         console.error(`[pricebook/create] ${storeName} failed:`, e.message);
         results.push({ store_id, store: storeName, ok: false, error: e.message || 'Create failed' });
@@ -98,7 +116,9 @@ export async function POST(req) {
 
     const created = results.filter(r => r.ok).length;
     const failed = results.filter(r => !r.ok).length;
-    return NextResponse.json({ upc, name, created, failed, results });
+    const countsSet = results.filter(r => r.ok && r.count != null).length;
+    const countsFailed = results.filter(r => r.countError).length;
+    return NextResponse.json({ upc, name, created, failed, countsSet, countsFailed, results });
   } catch (e) {
     console.error('[pricebook/create]', e);
     return NextResponse.json({ error: e.message || 'Create failed' }, { status: 500 });

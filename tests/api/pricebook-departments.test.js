@@ -1,12 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 vi.mock('@/lib/supabase-server', () => ({ createClient: vi.fn(), createAdminClient: vi.fn() }));
-vi.mock('@/lib/nrs-pricebook', () => ({ listDepartments: vi.fn(), createPricebookItem: vi.fn() }));
+vi.mock('@/lib/nrs-pricebook', () => ({ listDepartments: vi.fn(), createPricebookItem: vi.fn(), setInventoryCount: vi.fn() }));
 
 import { GET as deptGET } from '@/app/api/pricebook/departments/route';
 import { POST as createPOST } from '@/app/api/pricebook/create/route';
 import { createClient, createAdminClient } from '@/lib/supabase-server';
-import { listDepartments, createPricebookItem } from '@/lib/nrs-pricebook';
+import { listDepartments, createPricebookItem, setInventoryCount } from '@/lib/nrs-pricebook';
 
 const STORES = [
   { id: 'kerens', name: 'Kerens', nrs_store_id: 1 },
@@ -89,5 +89,29 @@ describe('POST /api/pricebook/create', () => {
     });
     await createPOST(req({ item, targets: [{ store_id: 'troup', cents: 1999 }] }));
     expect(vi.mocked(createPricebookItem).mock.calls[0][1].dept).toBe('THC');
+  });
+
+  it('sets the on-hand count in each store that was given one', async () => {
+    vi.mocked(setInventoryCount).mockReset().mockResolvedValue({ upc: '123', cnt: 24 });
+    const body = await (await createPOST(req({ item, targets: [
+      { store_id: STORES[0].id, cents: 1999, count: 24 },
+      { store_id: STORES[1].id, cents: 1999 },
+    ] }))).json();
+    expect(body.countsSet).toBe(1);
+    expect(vi.mocked(setInventoryCount)).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(setInventoryCount).mock.calls[0][1]).toMatchObject({ upc: '123', cnt: 24 });
+  });
+
+  it('keeps the new item when its count fails, and says so', async () => {
+    vi.mocked(setInventoryCount).mockReset().mockRejectedValue(new Error('NRS said no'));
+    const body = await (await createPOST(req({ item, targets: [{ store_id: STORES[0].id, cents: 1999, count: 5 }] }))).json();
+    expect(body.created).toBe(1);
+    expect(body.countsFailed).toBe(1);
+    expect(body.results[0]).toMatchObject({ ok: true, countError: 'NRS said no' });
+  });
+
+  it('rejects a count that is not a whole number', async () => {
+    const res = await createPOST(req({ item, targets: [{ store_id: STORES[0].id, cents: 1999, count: 2.5 }] }));
+    expect(res.status).toBe(400);
   });
 });
