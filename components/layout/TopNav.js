@@ -6,13 +6,13 @@ import {
   LayoutDashboard, DollarSign, Coins, Receipt, ShoppingCart, BarChart3,
   MoreHorizontal, Plus, ChevronDown, LogOut, Settings, Boxes, X,
   Wallet, HandCoins, PieChart, Gamepad2, TrendingUp, ArrowLeftRight, History,
-  Download, CreditCard, UserCheck, ScanBarcode, Users, Mail, Bot, RefreshCw, Zap,
+  Download, CreditCard, UserCheck, ScanBarcode, Users, Mail, Bot, RefreshCw, Zap, Megaphone,
 } from 'lucide-react';
 import { useAuth } from '@/components/AuthProvider';
 import BrandLogo from '@/components/BrandLogo';
 
 // ── Navigation map ───────────────────────────────────────────
-// Owners: the six pages used every day are tabs; everything else lives in
+// Owners: the pages used every day (plus Promos) are tabs; everything else lives in
 // the "More" menu, grouped. Pages that are hidden today (/restock,
 // /inventory, /invoices …) stay reachable by URL, as before.
 const OWNER_TABS = [
@@ -22,6 +22,7 @@ const OWNER_TABS = [
   { path: '/expenses', label: 'Expenses', Icon: Receipt },
   { path: '/purchases', label: 'Buying', Icon: ShoppingCart },
   { path: '/reports', label: 'Reports', Icon: BarChart3 },
+  { path: '/promos', label: 'Promos', Icon: Megaphone },
 ];
 
 export const OWNER_MORE = [
