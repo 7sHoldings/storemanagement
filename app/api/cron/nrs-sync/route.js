@@ -255,6 +255,17 @@ async function runSync(supabase, targetDate) {
     ? { attempted: 0, recovered: 0 }
     : await retryUnresolved(supabase, stores, targetDate);
 
+  // Fold any new loyalty phone numbers from tonight's reports into the
+  // per-store customer list (used for promos). Non-fatal.
+  let customersRefreshed = null;
+  try {
+    const { data, error } = await supabase.rpc('refresh_customers_from_nrs');
+    if (error) throw error;
+    customersRefreshed = data;
+  } catch (e) {
+    console.warn('[nrs-cron] customer list refresh failed (non-fatal):', e.message);
+  }
+
   // Check short/over and send ONE comprehensive Telegram message to owner
   const shortOverAlerts = await checkShortOver(supabase, stores, targetDate);
   const mtd = await monthToDate(supabase, targetDate);
@@ -282,6 +293,7 @@ async function runSync(supabase, targetDate) {
     duration_ms: durationMs,
     short_over_alerts: shortOverAlerts.length,
     recovery,
+    customers_refreshed: customersRefreshed,
   };
 }
 
