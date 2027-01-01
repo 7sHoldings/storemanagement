@@ -105,7 +105,7 @@ export default function PromosPage() {
           onEdit={setEditing} supabase={supabase} reload={load} setErr={setErr} />
       )}
       {tab === 'customers' && (
-        <CustomersTab stores={stores} customers={customers} setCustomers={setCustomers} supabase={supabase} setErr={setErr} />
+        <CustomersTab stores={stores} customers={customers} setCustomers={setCustomers} supabase={supabase} setErr={setErr} reload={load} />
       )}
       {tab === 'history' && (
         sends.length === 0
@@ -144,8 +144,8 @@ async function fetchAllCustomers(supabase) {
   const out = [];
   for (let from = 0; ; from += 1000) {
     const { data, error } = await supabase.from('customers')
-      .select('id, store_id, phone, first_seen, last_seen, visits, sms_consent, opted_out_at, source')
-      .order('last_seen', { ascending: false, nullsFirst: false })
+      .select('id, store_id, phone, name, loyalty_points, first_seen, last_seen, visits, sms_consent, opted_out_at, source')
+      .order('last_seen', { ascending: false, nullsFirst: false }).order('loyalty_points', { ascending: false, nullsFirst: false })
       .range(from, from + 999);
     if (error) throw error;
     out.push(...(data || []));
@@ -367,14 +367,31 @@ function PromoEditor({ promo, stores, audience, supabase, userId, onClose, onSav
   );
 }
 
-function CustomersTab({ stores, customers, setCustomers, supabase, setErr }) {
+function CustomersTab({ stores, customers, setCustomers, supabase, setErr, reload }) {
+  const [syncing, setSyncing] = useState(false);
+  const [syncNote, setSyncNote] = useState('');
+  const syncFromNrs = async () => {
+    setSyncing(true); setSyncNote('Getting every store\'s loyalty members from NRS — about a minute…');
+    try {
+      const res = await fetch('/api/customers/sync-nrs', { method: 'POST' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+      const parts = (json.results || []).map((r) => r.error ? `${storeShortName(r.store)}: failed (${r.error})` : `${storeShortName(r.store)} ${r.saved}`);
+      setSyncNote(`Updated from NRS — ${parts.join(' · ')}`);
+      await reload();
+    } catch (e) {
+      setSyncNote(`Couldn't refresh from NRS: ${e.message}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
   const [store, setStore] = useState(stores[0]?.id || '');
   const [q, setQ] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [addNote, setAddNote] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const list = customers.filter((c) => (!store || c.store_id === store) && (!q || c.phone.includes(q.replace(/\D/g, ''))));
+  const list = customers.filter((c) => (!store || c.store_id === store) && (!q || c.phone.includes(q.replace(/\D/g, '') || '~') || (c.name || '').toLowerCase().includes(q.toLowerCase())));
   const shown = list.slice(0, 300);
   const storeLabel = storeShortName(stores.find((s) => s.id === store)?.name || '');
 
@@ -395,7 +412,7 @@ function CustomersTab({ stores, customers, setCustomers, supabase, setErr }) {
     const today = new Date().toISOString().slice(0, 10);
     const { data, error } = await supabase.from('customers')
       .upsert({ store_id: store, phone: p, sms_consent: true, opted_out_at: null, source: 'manual', first_seen: today, last_seen: today }, { onConflict: 'store_id,phone' })
-      .select('id, store_id, phone, first_seen, last_seen, visits, sms_consent, opted_out_at, source').single();
+      .select('id, store_id, phone, name, loyalty_points, first_seen, last_seen, visits, sms_consent, opted_out_at, source').single();
     setBusy(false);
     if (error) return setAddNote(error.message);
     setCustomers((cs) => [data, ...cs.filter((c) => c.id !== data.id)]);
@@ -408,6 +425,10 @@ function CustomersTab({ stores, customers, setCustomers, supabase, setErr }) {
   return (
     <div>
       <StorePills stores={stores} value={store} onChange={setStore} showAll={false} />
+      <div className="flex items-center gap-2 flex-wrap mb-3">
+        <Button variant="secondary" disabled={syncing} onClick={syncFromNrs}>{syncing ? 'Refreshing…' : 'Refresh from NRS'}</Button>
+        <span className="text-[12px] text-[#71717A]">{syncNote || 'Pulls every store\'s NRS loyalty members. Also runs by itself every morning.'}</span>
+      </div>
       <Card className="mb-3">
         <div className="text-[14px] font-semibold text-[#18181B] mb-1">Add a customer who signed up for texts</div>
         <p className="text-[12px] text-[#71717A] mb-2">For customers who said yes at the counter. They&apos;re added to {storeLabel || 'this store'} as agreed to texts.</p>
@@ -419,7 +440,7 @@ function CustomersTab({ stores, customers, setCustomers, supabase, setErr }) {
       </Card>
 
       <div className="flex gap-2 items-center mb-2 flex-wrap">
-        <input className={`${inputCls} max-w-[220px]`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search phone" inputMode="tel" />
+        <input className={`${inputCls} max-w-[220px]`} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search phone or name" />
         <span className="text-[13px] text-[#71717A]">{list.length} customers</span>
         {notAgreed.length > 0 && (
           <Button variant="secondary" className="ml-auto" disabled={busy}
@@ -432,14 +453,15 @@ function CustomersTab({ stores, customers, setCustomers, supabase, setErr }) {
       <Card padding="sm">
         {shown.length === 0 ? <EmptyState title="No customers" /> : (
           <div className="overflow-x-auto">
-            <table className="w-full text-[13px] min-w-[520px]">
-              <thead><tr className="text-left text-[#71717A]"><th className="py-2 px-2">Phone</th><th className="px-2">Last visit</th><th className="px-2 text-right">Visits</th><th className="px-2">Texts</th><th className="px-2" /></tr></thead>
+            <table className="w-full text-[13px] min-w-[600px]">
+              <thead><tr className="text-left text-[#71717A]"><th className="py-2 px-2">Phone</th><th className="px-2">Name</th><th className="px-2 text-right">Points</th><th className="px-2">Last visit</th><th className="px-2">Texts</th><th className="px-2" /></tr></thead>
               <tbody>
                 {shown.map((c) => (
                   <tr key={c.id} className="border-t border-[#F4F4F5]">
                     <td className="py-2 px-2 tabular-nums whitespace-nowrap">{formatPhone(c.phone)}</td>
+                    <td className="px-2 truncate max-w-[180px]">{c.name || '—'}</td>
+                    <td className="px-2 text-right tabular-nums">{c.loyalty_points ?? '—'}</td>
                     <td className="px-2 whitespace-nowrap">{c.last_seen || '—'}</td>
-                    <td className="px-2 text-right tabular-nums">{c.visits}</td>
                     <td className="px-2">
                       {c.opted_out_at ? <Badge variant="danger">Opted out</Badge>
                         : c.sms_consent ? <Badge variant="success">Agreed</Badge>
